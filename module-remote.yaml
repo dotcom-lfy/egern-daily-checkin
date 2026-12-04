@@ -1,0 +1,37 @@
+# NodeSeek 遠端匯入入口。倉庫改回私人前須切換至 module.yaml + nodeseek.js 本機檔。
+name: "NodeSeek 每日簽到"
+description: "每日 10:00 自動簽到（固定 5 雞腿），並於正常瀏覽時自動捕捉與刷新登入標頭"
+author: "dotcom-lfy"
+
+env_schema:
+  ENABLE_CAPTURE:
+    name: "自動捕捉與刷新登入標頭"
+    description: "開啟後，在 iPhone 瀏覽已登入的 NodeSeek 頁面時自動捕捉並靜默刷新必要標頭"
+    default_value: "true"
+    options:
+      - "true"
+      - "false"
+
+mitm:
+  hostnames:
+    - www.nodeseek.com
+
+scriptings:
+  - http_response:
+      name: "NodeSeek 捕捉登入標頭"
+      match: "^https://www\\.nodeseek\\.com/api/account/getInfo/"
+      script_url: "https://raw.githubusercontent.com/dotcom-lfy/egern-daily-checkin/main/nodeseek.js"
+      body_required: false
+      timeout: 30
+      max_size: 1048576
+      env:
+        MODE: "capture"
+        ENABLE_CAPTURE: "true"
+
+  - schedule:
+      name: "NodeSeek 每日簽到"
+      cron: "0 10 * * *"
+      timeout: 60
+      script_url: "https://raw.githubusercontent.com/dotcom-lfy/egern-daily-checkin/main/nodeseek.js"
+      env:
+        MODE: "checkin"
