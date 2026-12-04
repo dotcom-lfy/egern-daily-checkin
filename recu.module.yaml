@@ -1,0 +1,25 @@
+name: "Recu 每日 2 枚領取"
+description: "每日 19:00 檢查免費領取區塊；可領時只使用當天頁面提供的站內連結"
+author: "dotcom-lfy"
+
+mitm:
+  hostnames:
+    - recu.me
+
+scriptings:
+  - http_response:
+      name: "Recu 登入資料刷新"
+      match: "^https://recu\\.me/account/tokens/buy(?:\\?|$)"
+      script_url: "recu.js"
+      body_required: false
+      timeout: 30
+      env:
+        MODE: "capture"
+
+  - schedule:
+      name: "Recu 每日免費領取"
+      cron: "0 19 * * *"
+      timeout: 60
+      script_url: "recu.js"
+      env:
+        MODE: "claim"

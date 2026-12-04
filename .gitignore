@@ -1,0 +1,19 @@
+# 忽略任何本機暫存、測試憑證或環境變數檔
+.env
+.env.*
+*.local
+*.log
+cookies.txt
+*.cookie
+*.har
+*.sqlite
+*.db
+*.png
+*.jpg
+*.zip
+secrets.*
+*-browser-profile/
+.private/
+node_modules/
+.DS_Store
+Thumbs.db
