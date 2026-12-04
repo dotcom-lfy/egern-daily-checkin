@@ -364,3 +364,178 @@ test("2xx 非 JSON 回應與缺少憑證皆不誤判為成功", async () => {
     rt.restore();
   }
 });
+
+test("Headers.get('Cookie') 回空字串時，能退回小寫 get / getAll / 直接屬性成功捕捉", async () => {
+  // 情況 1：大寫 get('Cookie') 回空字串，小寫 get('cookie') 有值
+  {
+    const rt = createMockRuntime();
+    const fakeLowerCookie = "session=FAKE_LOWERCASE_ONLY_COOKIE";
+    try {
+      const headers = {
+        get(name) {
+          if (name === "Cookie") return "";
+          if (name === "cookie") return fakeLowerCookie;
+          if (name.toLowerCase() === "user-agent") return "TestUA/1.0";
+          return null;
+        }
+      };
+      await main(
+        rt.createCtx({
+          env: { MODE: "capture", ENABLE_CAPTURE: "true" },
+          request: { headers },
+          response: { status: 200 }
+        })
+      );
+      const saved = JSON.parse(rt.store.get(HEADERS_STORE_KEY));
+      assert.equal(saved.Cookie, fakeLowerCookie);
+      assert.equal(rt.logs.join("\n").includes(fakeLowerCookie), false);
+    } finally {
+      rt.restore();
+    }
+  }
+
+  // 情況 2：get('Cookie') 與 get('cookie') 皆回空字串，getAll('cookie') 有多筆值
+  {
+    const rt = createMockRuntime();
+    const partA = "session=FAKE_GETALL_PART_A";
+    const partB = "cf_clearance=FAKE_GETALL_PART_B";
+    try {
+      const headers = {
+        get() {
+          return "";
+        },
+        getAll(name) {
+          if (name === "cookie") return [partA, partB];
+          return [];
+        }
+      };
+      await main(
+        rt.createCtx({
+          env: { MODE: "capture", ENABLE_CAPTURE: "true" },
+          request: { headers },
+          response: { status: 200 }
+        })
+      );
+      const saved = JSON.parse(rt.store.get(HEADERS_STORE_KEY));
+      assert.equal(saved.Cookie, `${partA}; ${partB}`);
+      const allOutput = [...rt.logs, ...rt.notifications.map((n) => `${n.subtitle} ${n.body}`)].join("\n");
+      assert.equal(allOutput.includes(partA), false);
+      assert.equal(allOutput.includes(partB), false);
+    } finally {
+      rt.restore();
+    }
+  }
+
+  // 情況 3：get 與 getAll 皆回空，改由直接屬性取得
+  {
+    const rt = createMockRuntime();
+    const fakeDirectCookie = "session=FAKE_DIRECT_PROP_COOKIE";
+    try {
+      const headers = {
+        get() {
+          return "";
+        },
+        getAll() {
+          return [];
+        },
+        cookie: fakeDirectCookie
+      };
+      await main(
+        rt.createCtx({
+          env: { MODE: "capture", ENABLE_CAPTURE: "true" },
+          request: { headers },
+          response: { status: 200 }
+        })
+      );
+      const saved = JSON.parse(rt.store.get(HEADERS_STORE_KEY));
+      assert.equal(saved.Cookie, fakeDirectCookie);
+    } finally {
+      rt.restore();
+    }
+  }
+});
+
+test("缺少 Cookie 時僅記錄所選認證標頭布林存在與 API 可用性，絕不洩漏值、片段、長度或完整標頭表", async () => {
+  const rt = createMockRuntime();
+  const fakeBearer = "Bearer FAKE_SECRET_TOKEN_XYZ987";
+  const fakeSign = "FAKE_REFRACT_SIGN_SECRET_654";
+  const fakeUnrelatedHeader = "x-private-device-id";
+  const fakeUnrelatedValue = "SECRET_DEVICE_ID_321";
+
+  try {
+    const map = new Map([
+      ["authorization", fakeBearer],
+      ["refract-sign", fakeSign],
+      [fakeUnrelatedHeader, fakeUnrelatedValue]
+    ]);
+    const headers = {
+      get(name) {
+        return map.get(name.toLowerCase()) ?? "";
+      },
+      getAll(name) {
+        const v = map.get(name.toLowerCase());
+        return v ? [v] : [];
+      },
+      has(name) {
+        return map.has(name.toLowerCase());
+      },
+      keys() {
+        return map.keys();
+      }
+    };
+
+    await main(
+      rt.createCtx({
+        env: { MODE: "capture", ENABLE_CAPTURE: "true" },
+        request: { headers },
+        response: { status: 200 }
+      })
+    );
+
+    assert.equal(rt.store.has(HEADERS_STORE_KEY), false);
+    assert.equal(rt.notifications.length, 0);
+    assert.equal(rt.logs.length, 1);
+
+    const logLine = rt.logs[0];
+    assert.match(logLine, /getInfo 請求未包含登入 Cookie，略過儲存/);
+
+    // 解析診斷 JSON，確認僅包含布林結構
+    const jsonMatch = logLine.match(/診斷：(\{.*\})）$/);
+    assert.ok(jsonMatch, "應包含精簡診斷摘要");
+    const diag = JSON.parse(jsonMatch[1]);
+
+    assert.deepEqual(diag.api, { get: true, getAll: true, has: true, keys: true });
+    assert.deepEqual(diag.authPresent, {
+      cookie: false,
+      authorization: true,
+      "refract-sign": true,
+      "refract-key": false,
+      "x-csrf-token": false
+    });
+    assert.deepEqual(diag.cookieHas, { lower: false, cap: false });
+
+    // 確保所有葉節點皆為布林值（不含任何值、片段、長度數字或標頭鍵名陣列）
+    for (const group of Object.values(diag)) {
+      for (const val of Object.values(group)) {
+        assert.equal(typeof val, "boolean");
+      }
+    }
+
+    // 確認未洩漏任何敏感值、片段、長度或非授權標頭名稱
+    for (const forbidden of [
+      fakeBearer,
+      "FAKE_SECRET",
+      "XYZ987",
+      fakeSign,
+      "SECRET_654",
+      fakeUnrelatedHeader,
+      fakeUnrelatedValue,
+      String(fakeBearer.length),
+      String(fakeSign.length)
+    ]) {
+      assert.equal(logLine.includes(forbidden), false, `日誌不應包含 ${forbidden}`);
+    }
+  } finally {
+    rt.restore();
+  }
+});

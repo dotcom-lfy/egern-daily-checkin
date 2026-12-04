@@ -30,6 +30,13 @@ const DEFAULT_HEADERS = {
 };
 
 const CAPTURE_KEYS = Object.keys(DEFAULT_HEADERS);
+const DIAGNOSTIC_AUTH_HEADERS = [
+  "cookie",
+  "authorization",
+  "refract-sign",
+  "refract-key",
+  "x-csrf-token"
+];
 
 const CF_CHALLENGE_MARKERS = [
   "cf-browser-verification",
@@ -74,21 +81,69 @@ function isEnvEnabled(env, key, defaultValue = false) {
   return defaultValue;
 }
 
+function normalizeHeaderValue(value, lowerKey) {
+  if (value == null) return "";
+  if (Array.isArray(value)) {
+    const items = value
+      .map((item) => (item == null ? "" : String(item).trim()))
+      .filter(Boolean);
+    if (items.length === 0) return "";
+    return items.join(lowerKey === "cookie" ? "; " : ", ");
+  }
+  return String(value).trim();
+}
+
 function getHeaderCaseInsensitive(headers, targetKey) {
   if (!headers || typeof headers !== "object") return "";
-  // Egern 將攔截到的請求／回應標頭傳為 Headers，而非普通物件。
-  if (typeof headers.get === "function") {
-    const value = headers.get(targetKey);
-    if (value != null) return String(value);
-  }
-  if (headers[targetKey] != null) return String(headers[targetKey]);
   const lower = targetKey.toLowerCase();
+  const lookupNames = lower === targetKey ? [targetKey] : [targetKey, lower];
+
+  // Egern 將攔截到的請求／回應標頭傳為 Headers，而非普通物件；若大寫 get() 回空字串則繼續嘗試小寫、getAll 與直接屬性。
+  if (typeof headers.get === "function") {
+    for (const name of lookupNames) {
+      const value = normalizeHeaderValue(headers.get(name), lower);
+      if (value) return value;
+    }
+  }
+  if (typeof headers.getAll === "function") {
+    for (const name of lookupNames) {
+      const value = normalizeHeaderValue(headers.getAll(name), lower);
+      if (value) return value;
+    }
+  }
+
+  const directNames = [...new Set([targetKey, lower, targetKey.toUpperCase()])];
+  for (const name of directNames) {
+    const value = normalizeHeaderValue(headers[name], lower);
+    if (value) return value;
+  }
+
   for (const key of Object.keys(headers)) {
-    if (key.toLowerCase() === lower && headers[key] != null) {
-      return String(headers[key]);
+    if (key.toLowerCase() === lower) {
+      const value = normalizeHeaderValue(headers[key], lower);
+      if (value) return value;
     }
   }
   return "";
+}
+
+function summarizeMissingCookieDiagnostics(headers) {
+  const isObj = Boolean(headers && typeof headers === "object");
+  const api = {
+    get: Boolean(isObj && typeof headers.get === "function"),
+    getAll: Boolean(isObj && typeof headers.getAll === "function"),
+    has: Boolean(isObj && typeof headers.has === "function"),
+    keys: Boolean(isObj && typeof headers.keys === "function")
+  };
+  const authPresent = {};
+  for (const name of DIAGNOSTIC_AUTH_HEADERS) {
+    authPresent[name] = Boolean(getHeaderCaseInsensitive(headers, name));
+  }
+  const cookieHas = {
+    lower: Boolean(api.has && headers.has("cookie")),
+    cap: Boolean(api.has && headers.has("Cookie"))
+  };
+  return { api, authPresent, cookieHas };
 }
 
 function pickAuthHeaders(rawHeaders) {
@@ -185,7 +240,8 @@ async function captureAuthHeaders(ctx) {
   const reqHeaders = (ctx && ctx.request && ctx.request.headers) || {};
   const picked = pickAuthHeaders(reqHeaders);
   if (!picked.Cookie) {
-    log("getInfo 請求未包含登入 Cookie，略過儲存");
+    const diag = summarizeMissingCookieDiagnostics(reqHeaders);
+    log(`getInfo 請求未包含登入 Cookie，略過儲存（診斷：${JSON.stringify(diag)}）`);
     return;
   }
 
